@@ -1269,3 +1269,14 @@ test('shared channel catalog unions discovery without changing preset candidates
  const before=JSON.stringify(h.settings);h.run('syncPresetApiConfig(settings)');assert.equal(JSON.stringify(h.settings),before);
  h.run(`settings.dualApi.fallbacks.push({...structuredClone(settings.dualApi.fallbacks[0]),id:'different-key',apiKey:'other-key'});syncPresetApiConfig(settings)`);assert.equal(h.settings.apiChannelCatalog.length,3);
 });
+
+test('automatic reuse handles continuation, new turns, changed questions and force fresh', async () => {
+ const h=harness();h.context.chatMetadata={};h.mock(()=>h.response(200,{text:h.good}));
+ await h.run("sillyTavernSelfCheckInterceptor([],0,()=>{},'normal')");h.run('onGenerationStopped()');
+ h.context.chat.push({is_user:false,mes:'partial story'});
+ await h.run("sillyTavernSelfCheckInterceptor([{role:'system',content:'different retrieved memory'}],0,()=>{},'continue')");assert.equal(h.calls.length,1);h.run('onGenerationStopped()');
+ h.run('forceNextSelfCheck=true');await h.run("sillyTavernSelfCheckInterceptor([],0,()=>{},'continue')");assert.equal(h.calls.length,2);h.run('onGenerationStopped()');
+ h.run("questions[0].text='new question'");await h.run("sillyTavernSelfCheckInterceptor([],0,()=>{},'continue')");assert.equal(h.calls.length,3);h.run('onGenerationStopped()');
+ h.context.chat.push({is_user:true,mes:'request'});await h.run("sillyTavernSelfCheckInterceptor([],0,()=>{},'normal')");assert.equal(h.calls.length,4);
+});
+test('priority drag validates a permutation and preserves channel/model pairs',()=>{const h=harness();h.run("settings.dualApi.candidatePriority=[{channelKey:'primary',model:'one'},{channelKey:'other',model:'two'}]");assert.equal(h.run('applyCandidatePriorityOrder(settings.dualApi,[1,0])'),true);assert.equal(h.settings.dualApi.candidatePriority[0].channelKey,'other');assert.equal(h.run('applyCandidatePriorityOrder(settings.dualApi,[0,0])'),false);});
