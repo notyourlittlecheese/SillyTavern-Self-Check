@@ -1294,6 +1294,7 @@ test('reviewer schema covers every enabled input and mirrors evidence requiremen
 test('unstructured review waits for consent before retry, handoff or cancellation',async()=>{
     for (const choice of [1,0,null,2,'switch','stop']) {
         const h=harness(); h.context.chatMetadata={};h.settings.dualApi.failureMode='stop';
+        h.run("questions[1].handoffText='ONLY_FOR_EXISTING_MATERIAL'");
         const raw='[已有] 原文内容'.repeat(15)+'<img src=x>';
         h.mock(n=>h.response(200,{text:n===1?'<stsc_self_check>'+raw+'</stsc_self_check>':h.good}));
         let resolve, preview, stopped=false;
@@ -1311,7 +1312,10 @@ test('unstructured review waits for consent before retry, handoff or cancellatio
         assert.equal(h.calls.length,choice===2?2:1);
         assert.equal(stopped,choice!==1&&choice!==2);
         if(choice===1){
-            assert.ok(h.run("runtimePromptTexts.get('stsc_dual_main')").includes(raw));
+            const prompt=h.run("runtimePromptTexts.get('stsc_dual_main')");
+            assert.ok(prompt.includes('Q2：ONLY_FOR_EXISTING_MATERIAL'));
+            assert.ok(prompt.includes('【自检原文】\n'+raw));
+            assert.ok(!prompt.includes('first question'));
             assert.equal(h.run("runtimePromptTexts.has('stsc_supplement')"),false);
             assert.equal(h.run('getLatestResult().status'),'manual_raw');
             assert.equal(h.run('getLatestResult().answeredCount'),0);
@@ -1385,4 +1389,22 @@ test('book generation changed during a failed request prevents stale retry',asyn
     let stopped=false;h.scope.stop=()=>{stopped=true};
     await h.run("sillyTavernSelfCheckInterceptor([],0,stop,'normal')");
     assert.equal(h.calls.length,1);assert.equal(stopped,true);
+});
+
+test('manual handoff follows request numbering without inferring matches or filling blank notes', () => {
+    const h = harness();
+    h.scope.batch = [
+        {handoffText:' first note '}, {text:'【不要回退标题】详细内容',handoffText:'  '},
+        {handoffText:'third note'}, {enabled:false,handoffText:'disabled note'}, {text:'missing note'}
+    ];
+    for (const transform of [true,false]) {
+        h.settings.dualApi.transformFormat = transform;
+        const make = list => h.run("buildDualApiHandoffInjection("+list+",{status:'manual_raw',rawCheck:'merged material'},settings)");
+        const prompt = make('batch');
+        assert.ok(prompt.startsWith(h.run('buildDualApiAdjudicationPrompt()')));
+        assert.ok(prompt.includes('Q1：first note\nQ3：third note'));
+        assert.doesNotMatch(prompt,/不要回退标题|详细内容|disabled note|missing note/);
+        assert.ok(prompt.endsWith('【自检原文】\nmerged material'));
+        assert.ok(!make('batch.slice(3)').includes('【自检交接说明】'));
+    }
 });
