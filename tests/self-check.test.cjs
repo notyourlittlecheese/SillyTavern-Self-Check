@@ -1280,3 +1280,42 @@ test('automatic reuse handles continuation, new turns, changed questions and for
  h.context.chat.push({is_user:true,mes:'request'});await h.run("sillyTavernSelfCheckInterceptor([],0,()=>{},'normal')");assert.equal(h.calls.length,4);
 });
 test('priority drag validates a permutation and preserves channel/model pairs',()=>{const h=harness();h.run("settings.dualApi.candidatePriority=[{channelKey:'primary',model:'one'},{channelKey:'other',model:'two'}]");assert.equal(h.run('applyCandidatePriorityOrder(settings.dualApi,[1,0])'),true);assert.equal(h.settings.dualApi.candidatePriority[0].channelKey,'other');assert.equal(h.run('applyCandidatePriorityOrder(settings.dualApi,[0,0])'),false);});
+
+test('reviewer schema covers every enabled input and mirrors evidence requirements in replay and live',()=>{
+    const h=harness();
+    for (const replay of [false,true]) {
+        const xml=h.run('buildDualApiMessages([], [...questions,...questions,questions[0]], [], [], settings, {replay:'+replay+'})')[0].content;
+        const items=[...xml.matchAll(/<item id="q(\d+)">([\s\S]*?)<\/item>/g)];
+        assert.deepEqual(items.map(x=>x[1]),['1','2','3','4','5']);
+        assert.deepEqual(items.map(x=>x[2].includes('<evidence>')),[false,true,false,true,false]);
+    }
+});
+
+test('unstructured review waits for consent before retry, handoff or cancellation',async()=>{
+    for (const choice of [1,0,null,2,'switch','stop']) {
+        const h=harness(); h.context.chatMetadata={};h.settings.dualApi.failureMode='stop';
+        const raw='[已有] 原文内容'.repeat(15)+'<img src=x>';
+        h.mock(n=>h.response(200,{text:n===1?'<stsc_self_check>'+raw+'</stsc_self_check>':h.good}));
+        let resolve, preview, stopped=false;
+        h.context.callGenericPopup=html=>{preview=html;return new Promise(r=>{resolve=r})};
+        h.scope.abortRun=()=>{stopped=true};
+        const pending=h.run("sillyTavernSelfCheckInterceptor([],0,abortRun,'normal')");
+        await new Promise(r=>setImmediate(r));
+        assert.equal(h.calls.length,1);
+        assert.match(preview,/&lt;img src=x&gt;/);
+        assert.equal(h.run("runtimePromptTexts.has('stsc_dual_main')"),false);
+        if(choice==='switch')h.context.chatId='other';
+        if(choice==='stop')h.run('onGenerationStopped()');
+        resolve(typeof choice==='string'?1:choice);
+        await pending;
+        assert.equal(h.calls.length,choice===2?2:1);
+        assert.equal(stopped,choice!==1&&choice!==2);
+        if(choice===1){
+            assert.ok(h.run("runtimePromptTexts.get('stsc_dual_main')").includes(raw));
+            assert.equal(h.run("runtimePromptTexts.has('stsc_supplement')"),false);
+            assert.equal(h.run('getLatestResult().status'),'manual_raw');
+            assert.equal(h.run('getLatestResult().answeredCount'),0);
+        } else if(choice===2) assert.equal(h.run('getLatestResult().status'),'dual_ok');
+        else assert.equal(h.run('pendingRun'),null);
+    }
+});
