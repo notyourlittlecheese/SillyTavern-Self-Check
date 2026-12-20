@@ -1,10 +1,10 @@
 {
   "display_name": "墨提斯之镜",
-  "loading_order": 5,
+  "loading_order": 110,
   "js": "index.js",
   "css": "style.css",
   "author": "chenxyeah",
-  "version": "0.4.38",
+  "version": "0.4.39",
   "homePage": "https://github.com/notyourlittlecheese/SillyTavern-Self-Check",
   "auto_update": false,
   "generate_interceptor": "sillyTavernSelfCheckInterceptor"

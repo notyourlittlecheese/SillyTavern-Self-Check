@@ -1319,3 +1319,70 @@ test('unstructured review waits for consent before retry, handoff or cancellatio
         else assert.equal(h.run('pendingRun'),null);
     }
 });
+
+function bookFixture(h) {
+    const snapshot = {version:1, enabled:true, chatId:'chat-a', generationId:1, updatedAt:123,
+        history:'HISTORY_TOKEN', state:'STATE_TOKEN', anchors:'ANCHORS_TOKEN',
+        recall:'RECALL_TOKEN', recallReady:true, timePrompt:'TIME_TOKEN'};
+    h.scope.BaiBaiBook = {getInjectionSnapshot:()=>({...snapshot})};
+    h.context.chatMetadata = {};
+    h.mock(()=>h.response(200,{text:h.good}));
+    return snapshot;
+}
+
+test('book snapshot selections are independent, reviewer-only and skip unavailable recall',async()=>{
+    for (const key of ['history','state','anchors','recall']) {
+        const h=harness(), snapshot=bookFixture(h);
+        h.settings.bookMemory={[key]:true};
+        await h.run("sillyTavernSelfCheckInterceptor([],0,()=>{},'normal')");
+        const sent=JSON.stringify(h.calls[0].messages);
+        for (const field of ['history','state','anchors','recall','timePrompt']) {
+            assert.equal(sent.includes(snapshot[field]),field===key);
+        }
+        assert.ok(!h.run("runtimePromptTexts.get('stsc_dual_main')").includes(snapshot[key]));
+        assert.equal(h.calls.length,1);
+    }
+    const h=harness(), snapshot=bookFixture(h);
+    h.settings.bookMemory={history:true,recall:true};
+    snapshot.recallReady=false;
+    assert.deepEqual(Array.from(h.run('readBookMemory(settings).sections')),['history']);
+    await h.call({replay:true});
+    assert.ok(!JSON.stringify(h.calls[0]).includes('HISTORY_TOKEN'));
+});
+
+test('book memory defaults off and skips invalid or unavailable snapshots',()=>{
+    const h=harness(), snapshot=bookFixture(h);
+    h.run('normalizeSettings=realNormalizeSettings;normalizeSettings()');
+    assert.equal(h.run('readBookMemory(settings)'),null);
+    h.settings.bookMemory.history=true;
+    assert.equal(h.run("readBookMemory(settings,'impersonate')"),null);
+    for(const patch of [{chatId:'other'},{generationId:null},{enabled:false},{version:2},{updatedAt:0}]) {
+        h.scope.BaiBaiBook.getInjectionSnapshot=()=>({...snapshot,...patch});
+        assert.equal(h.run('readBookMemory(settings)'),null);
+    }
+    h.scope.BaiBaiBook.getInjectionSnapshot=()=>{throw Error('unavailable')};
+    assert.equal(h.run('readBookMemory(settings)'),null);
+    delete h.scope.BaiBaiBook;
+    assert.equal(h.run('readBookMemory(settings)'),null);
+});
+
+test('book text changes preserve continuation reuse, changing selection starts a new check',async()=>{
+    const h=harness(), snapshot=bookFixture(h);
+    h.settings.bookMemory={history:true};
+    const generate=()=>h.run("sillyTavernSelfCheckInterceptor([],0,()=>{},'continue')");
+    await generate(); h.run('onGenerationStopped()');
+    snapshot.history='NEW_HISTORY'; snapshot.generationId++;
+    await generate(); assert.equal(h.calls.length,1); h.run('onGenerationStopped()');
+    h.settings.bookMemory.state=true;
+    await generate(); assert.equal(h.calls.length,2);
+    assert.ok(JSON.stringify(h.calls[1]).includes('NEW_HISTORY'));
+});
+
+test('book generation changed during a failed request prevents stale retry',async()=>{
+    const h=harness(), snapshot=bookFixture(h);
+    h.settings.bookMemory={history:true};
+    h.mock(()=>{snapshot.generationId++;return h.response(503,{error:'down'})});
+    let stopped=false;h.scope.stop=()=>{stopped=true};
+    await h.run("sillyTavernSelfCheckInterceptor([],0,stop,'normal')");
+    assert.equal(h.calls.length,1);assert.equal(stopped,true);
+});
