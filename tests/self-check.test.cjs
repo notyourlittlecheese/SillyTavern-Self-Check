@@ -1281,17 +1281,41 @@ test('automatic reuse handles continuation, new turns, changed questions and for
 });
 test('priority drag validates a permutation and preserves channel/model pairs',()=>{const h=harness();h.run("settings.dualApi.candidatePriority=[{channelKey:'primary',model:'one'},{channelKey:'other',model:'two'}]");assert.equal(h.run('applyCandidatePriorityOrder(settings.dualApi,[1,0])'),true);assert.equal(h.settings.dualApi.candidatePriority[0].channelKey,'other');assert.equal(h.run('applyCandidatePriorityOrder(settings.dualApi,[0,0])'),false);});
 
-test('reviewer schema covers every enabled input and mirrors evidence requirements in replay and live',()=>{
+test('live and replay end with one plain marker per question and only required evidence',()=>{
     const h=harness();
     for (const replay of [false,true]) {
         const messages=h.run('buildDualApiMessages([], [...questions,...questions,questions[0]], [], [], settings, {replay:'+replay+'})');
-        const xml=messages.at(-1).content;
-        assert.ok(xml.endsWith('</stsc_self_check>'));
-        assert.ok(xml.lastIndexOf('</question>') < xml.lastIndexOf('<stsc_self_check>'));
-        assert.ok(!messages[0].content.includes('<item id="q1">'));
-        const items=[...xml.matchAll(/<item id="q(\d+)">([\s\S]*?)<\/item>/g)];
-        assert.deepEqual(items.map(x=>x[1]),['1','2','3','4','5']);
-        assert.deepEqual(items.map(x=>x[2].includes('<evidence>')),[false,true,false,true,false]);
+        const prompt=messages.at(-1).content;
+        assert.ok(prompt.endsWith('【Q1】\n【Q2】\n【E2】\n【Q3】\n【Q4】\n【E4】\n【Q5】\n【END】'));
+        assert.doesNotMatch(prompt,/<item |<question |<stsc_self_check>/);
+    }
+});
+
+test('plain answers keep multiline sections, isolate evidence and preserve review XML',async()=>{
+    const h=harness();
+    const raw='<stsc_previous_review><status>ok</status></stsc_previous_review>\n【Q1】\nfirst\n【Q2】\n[STYLE] line one\n\n[REVIEW] see q1\n【E2】\nPRIVATE_EVIDENCE\n【END】';
+    h.mock(()=>h.response(200,{text:raw}));
+    await h.run("sillyTavernSelfCheckInterceptor([],0,()=>{},'normal')");
+    assert.equal(h.calls.length,1);
+    assert.equal(h.run('pendingRun.previousReview.status'),'ok');
+    assert.equal(h.run('pendingRun.dualParsed.answers[1].evidence'),'PRIVATE_EVIDENCE');
+    const main=h.run("runtimePromptTexts.get('stsc_dual_main')");
+    assert.ok(main.includes('[STYLE] line one\n\n[REVIEW] see q1'));
+    assert.ok(!main.includes('PRIVATE_EVIDENCE'));
+    h.scope.raw=raw;
+    assert.equal(h.run('parseModelOutput(raw,questions).status'),'missing');
+});
+
+test('plain reviewer does not shift answers or accept duplicate or truncated fields',()=>{
+    const h=harness();
+    for (const [text,missing] of [
+        ['【Q2】 B\n【E2】 E\n【END】','stable-a'],
+        ['【Q1】 A\n【Q2】 B\n【END】','stable-b'],
+        ['【Q1】 A\n【Q2】 B\n【E2】 E','stable-b'],
+        ['【Q1】 A\n【Q1】 X\n【Q2】 B\n【E2】 E\n【END】','stable-a'],
+    ]) {
+        h.scope.responseText=text;
+        assert.deepEqual(Array.from(h.run('dualParsedMissingRequirements(parseReviewerOutput(responseText,questions),questions)'),q=>q.id),[missing]);
     }
 });
 
