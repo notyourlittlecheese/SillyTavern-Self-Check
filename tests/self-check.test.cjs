@@ -1284,7 +1284,11 @@ test('priority drag validates a permutation and preserves channel/model pairs',(
 test('reviewer schema covers every enabled input and mirrors evidence requirements in replay and live',()=>{
     const h=harness();
     for (const replay of [false,true]) {
-        const xml=h.run('buildDualApiMessages([], [...questions,...questions,questions[0]], [], [], settings, {replay:'+replay+'})')[0].content;
+        const messages=h.run('buildDualApiMessages([], [...questions,...questions,questions[0]], [], [], settings, {replay:'+replay+'})');
+        const xml=messages.at(-1).content;
+        assert.ok(xml.endsWith('</stsc_self_check>'));
+        assert.ok(xml.lastIndexOf('</question>') < xml.lastIndexOf('<stsc_self_check>'));
+        assert.ok(!messages[0].content.includes('<item id="q1">'));
         const items=[...xml.matchAll(/<item id="q(\d+)">([\s\S]*?)<\/item>/g)];
         assert.deepEqual(items.map(x=>x[1]),['1','2','3','4','5']);
         assert.deepEqual(items.map(x=>x[2].includes('<evidence>')),[false,true,false,true,false]);
